@@ -1910,8 +1910,10 @@
       const pago     = (fila[12]||'').trim();
       const filename = `Ticket_${nfStr}_${nombre}.pdf`;
       await escribirEnHoja(TICKET_NAME, [[fecha, nfStr, nombre, svc, cobrado.toFixed(2) + ' €', pago]]);
+      // Copia de archivo en Drive: "Tickets Emociona 5D" / AAAA-MM (mes de la fecha del ticket)
+      const archivo = await archivarTicketEnDrive(doc, filename, fecha, bono > 0);
       if (metodo === 'whatsapp') {
-        await enviarPorWhatsapp(doc, filename, fila[16]||'', nombre, 'ticket');
+        await enviarPorWhatsapp(doc, filename, fila[16]||'', nombre, 'ticket', archivo);
       } else if (metodo === 'descargar') {
         doc.save(filename);
       } else {
@@ -2540,11 +2542,90 @@
   }
 
   // ── SUBIR PDF A DRIVE Y OBTENER ENLACE ──
-  async function subirADrive(pdfBlob, filename) {
+  // ── ARCHIVO DE TICKETS EN DRIVE ──────────────────
+  // Cada ticket generado (por email, WhatsApp o descarga) se guarda también en
+  // Mi unidad / "Tickets Emociona 5D" / AAAA-MM. Las carpetas las crea la Suite la primera vez.
+  const CARPETA_TICKETS = 'Tickets Emociona 5D';
+  const CARPETA_BONOS   = 'Bonos Consume Mérida';   // subcarpeta con copia de los tickets con bono (campaña nov-dic 2026)
+  const _cacheCarpetas = {};
+
+  async function driveFetch(url, opciones = {}) {
+    await renovarTokenSiNecesario();
+    const hacer = () => fetch(url, { ...opciones, headers: { ...(opciones.headers || {}), Authorization: 'Bearer ' + sesion.access_token } });
+    let resp = await hacer();
+    if (resp.status === 401) { await renovarToken(); resp = await hacer(); }
+    if (!resp.ok) throw new Error('Drive ' + resp.status);
+    return resp.json();
+  }
+
+  // Busca una carpeta por nombre dentro de otra; si no existe, la crea
+  async function obtenerCarpeta(nombre, padreId) {
+    const clave = padreId + '/' + nombre;
+    if (_cacheCarpetas[clave]) return _cacheCarpetas[clave];
+    const q = encodeURIComponent(`name='${nombre.replace(/'/g, "\\'")}' and '${padreId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+    const lista = await driveFetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)&pageSize=1`);
+    let id = lista.files && lista.files[0] && lista.files[0].id;
+    if (!id) {
+      const nueva = await driveFetch('https://www.googleapis.com/drive/v3/files?fields=id', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: nombre, mimeType: 'application/vnd.google-apps.folder', parents: [padreId] })
+      });
+      id = nueva.id;
+    }
+    _cacheCarpetas[clave] = id;
+    return id;
+  }
+
+  // "D/MM/AAAA" → "AAAA-MM" (si la fecha no se entiende, el mes actual)
+  function mesCarpeta(fecha) {
+    const p = (fecha || '').trim().split('/');
+    if (p.length === 3 && /^\d{4}$/.test(p[2]) && +p[1] >= 1 && +p[1] <= 12) return p[2] + '-' + String(+p[1]).padStart(2, '0');
+    const h = new Date();
+    return h.getFullYear() + '-' + String(h.getMonth() + 1).padStart(2, '0');
+  }
+
+  // Guarda el PDF en la carpeta del mes. Devuelve { id, enlace } o null si falla (el ticket sigue adelante)
+  // Con bono Consume Mérida se guarda además una segunda copia en "Tickets Emociona 5D" / "Bonos Consume Mérida"
+  async function archivarTicketEnDrive(doc, filename, fecha, conBono = false) {
+    try {
+      const raiz = await obtenerCarpeta(CARPETA_TICKETS, 'root');
+      const mes  = await obtenerCarpeta(mesCarpeta(fecha), raiz);
+      const archivo = await subirADrive(doc.output('blob'), filename, { carpetaId: mes, publico: false });
+      if (conBono) {
+        try {
+          const bonos = await obtenerCarpeta(CARPETA_BONOS, raiz);
+          await subirADrive(doc.output('blob'), filename, { carpetaId: bonos, publico: false });
+        } catch (e) {
+          console.error(e);
+          alert('El ticket se ha guardado en Drive, pero no la copia de la carpeta "' + CARPETA_BONOS + '" (' + e.message + ').');
+        }
+      }
+      return archivo;
+    } catch (e) {
+      console.error(e);
+      alert('El ticket se ha generado, pero no se ha podido guardar la copia en Drive (' + e.message + ').\nDescárgalo y súbelo a mano a la carpeta "' + CARPETA_TICKETS + '".');
+      return null;
+    }
+  }
+
+  // Da acceso "cualquiera con el enlace" a un archivo ya subido (para mandarlo por WhatsApp)
+  async function hacerPublico(fileId) {
+    await driveFetch(`https://www.googleapis.com/drive/v3/files/${fileId}/permissions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'reader', type: 'anyone' })
+    });
+  }
+
+  async function subirADrive(pdfBlob, filename, opciones = {}) {
+    const { carpetaId = null, publico = true } = opciones;
     await renovarTokenSiNecesario();
 
     // 1. Subir archivo
-    const metadata = JSON.stringify({ name: filename, mimeType: 'application/pdf' });
+    const metadata = JSON.stringify(carpetaId
+      ? { name: filename, mimeType: 'application/pdf', parents: [carpetaId] }
+      : { name: filename, mimeType: 'application/pdf' });
     const form = new FormData();
     form.append('metadata', new Blob([metadata], { type: 'application/json' }));
     form.append('file', pdfBlob);
@@ -2564,23 +2645,29 @@
     const fileData = await resp.json();
     const fileId = fileData.id;
 
-    // 2. Hacer público (cualquiera con el enlace puede ver)
-    await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}/permissions`, {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + sesion.access_token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role: 'reader', type: 'anyone' })
-    });
+    // 2. Hacer público (cualquiera con el enlace puede ver) — solo si se va a mandar el enlace
+    if (publico) {
+      await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}/permissions`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + sesion.access_token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: 'reader', type: 'anyone' })
+      });
+    }
 
-    return fileData.webViewLink || `https://drive.google.com/file/d/${fileId}/view`;
+    const enlace = fileData.webViewLink || `https://drive.google.com/file/d/${fileId}/view`;
+    return carpetaId ? { id: fileId, enlace } : enlace;
   }
 
   // ── ENVIAR POR WHATSAPP (Drive link) ──
-  async function enviarPorWhatsapp(doc, filename, telefonoRaw, nombre, tipo) {
+  async function enviarPorWhatsapp(doc, filename, telefonoRaw, nombre, tipo, archivo = null) {
     const primerNombre = nombre.split(' ')[0];
     const pdfBlob = doc.output('blob');
 
     try {
-      const enlace = await subirADrive(pdfBlob, filename);
+      // Si el ticket ya está archivado en Drive, se manda el enlace de esa copia
+      let enlace;
+      if (archivo) { await hacerPublico(archivo.id); enlace = archivo.enlace; }
+      else enlace = await subirADrive(pdfBlob, filename);
       const msg = tipo === 'ticket'
         ? `Hola ${primerNombre} 🌸 Te enviamos tu ticket de venta de la sesión en Emociona 5D:\n${enlace}`
         : `Hola ${primerNombre} 🌸 Te enviamos tu justificante de asistencia a la ecografía en Emociona 5D:\n${enlace}`;
