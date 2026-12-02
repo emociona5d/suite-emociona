@@ -464,7 +464,8 @@
 
     // Defecto fechas libres: mes actual
     const primerDia = `${anioActual}-${String(now.getMonth()+1).padStart(2,'0')}-01`;
-    const ultimoDia = new Date(anioActual, now.getMonth()+1, 0).toISOString().split('T')[0];
+    // Último día del mes en hora local (antes con toISOString salía un día menos por el paso a UTC)
+    const ultimoDia = `${anioActual}-${String(now.getMonth()+1).padStart(2,'0')}-${String(new Date(anioActual, now.getMonth()+1, 0).getDate()).padStart(2,'0')}`;
     document.getElementById('periodo-desde').value = primerDia;
     document.getElementById('periodo-hasta').value = ultimoDia;
   })();
