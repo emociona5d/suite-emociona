@@ -395,7 +395,7 @@
         <span id="ticket-bono-info" style="display:block;font-size:12px;color:#6B7F86;margin-top:3px;"></span>
       </span>
     </label>
-    <!-- BLACK WEEK (nov 2026): quitar este bloque cuando acabe la campaña -->
+    <!-- BLACK WEEK (nov 2026): campaña terminada. Se oculta sola con BW_CAMPANA_ACTIVA = false (solo se ve en ventas que ya llevaban el descuento) -->
     <label id="ticket-bw-box" style="display:flex;gap:10px;align-items:flex-start;text-align:left;background:#F2F2F4;border:1px solid #C9C9D1;border-radius:10px;padding:10px 12px;margin-bottom:16px;cursor:pointer;">
       <input type="checkbox" id="ticket-bw-chk" onchange="pintarBonoTicket()" style="margin-top:3px;">
       <span>
@@ -521,6 +521,9 @@
   const COL_BONO = 34, LETRA_BONO = 'AI', CAB_BONO = 'Bono';
   const BONO_NOMBRE = 'Bono Consume Mérida', BONO_IMPORTE = 20, BONO_MINIMO = 40, BONO_TOTAL = 100;
   let _bonoDisponible = true;   // false si la columna AI no existe o tiene otra cosa
+  // La campaña vale para compras hasta el 31/12/2026 (cuenta la fecha del ticket, columna D).
+  // Con fecha posterior la casilla del bono ya no sale, salvo en ventas que ya lo llevaban.
+  const BONO_ULTIMO_DIA = new Date(2026, 11, 31, 23, 59, 59).getTime();
   function numEuros(v) { return parseFloat((v || '0').toString().replace(',', '.').replace('€', '').trim()) || 0; }
   function bonoDeFila(fila) { return numEuros(fila[COL_BONO]); }
   function eur(n) { return n.toFixed(2).replace('.', ',') + ' €'; }
@@ -533,6 +536,9 @@
   const COL_BW = 35, LETRA_BW = 'AJ', CAB_BW = 'Black Week';
   const BW_PCT = 10, BW_TEXTO = 'Descuento Black Week -10 % (L-V mañana)';
   let _bwDisponible = true;     // false si la columna AJ no existe o tiene otra cosa
+  // Campaña terminada (29 nov 2026): la casilla ya no sale en ventas nuevas. Solo aparece,
+  // marcada, en las ventas que ya llevaban el descuento, para que su ticket salga igual.
+  const BW_CAMPANA_ACTIVA = false;
   function bwDeFila(fila) { return numEuros(fila[COL_BW]); }
   function cent(n) { return Math.round(n * 100) / 100; }
   function calcBw(base) { return cent(base * BW_PCT / 100); }
@@ -1807,8 +1813,13 @@
     const cobrado  = habitual - BONO_IMPORTE;
     const usados   = todasLasFilas.filter(e => bonoDeFila(e.fila) > 0).length;
     const contador = `Bonos usados: ${usados} de ${BONO_TOTAL}.`;
+    const cajaBono = document.getElementById('ticket-bono-box');
+    const fueraDePlazo = !yaTenia && parseFecha((fila[3]||'').trim()) > BONO_ULTIMO_DIA;
+    cajaBono.style.display = fueraDePlazo ? 'none' : 'flex';
     chk.disabled = false;
-    if (!_bonoDisponible) {
+    if (fueraDePlazo) {
+      chk.checked = false; chk.disabled = true;
+    } else if (!_bonoDisponible) {
       chk.checked = false; chk.disabled = true;
       info.textContent = 'Falta la columna AI "Bono" en la hoja. Avisa para crearla.';
     } else if (!yaTenia && habitual < BONO_MINIMO) {
@@ -1830,6 +1841,13 @@
     const chk  = document.getElementById('ticket-bw-chk');
     const info = document.getElementById('ticket-bw-info');
     const yaTenia = bwDeFila(fila) > 0;
+    const caja = document.getElementById('ticket-bw-box');
+    if (!BW_CAMPANA_ACTIVA && !yaTenia) {
+      chk.checked = false;
+      caja.style.display = 'none';
+      return;
+    }
+    caja.style.display = 'flex';
     const ventas  = todasLasFilas.filter(e => bwDeFila(e.fila) > 0).length;
     const contador = `Ventas Black Week: ${ventas}.`;
     const base  = cent(habitual - (conBono ? BONO_IMPORTE : 0));
