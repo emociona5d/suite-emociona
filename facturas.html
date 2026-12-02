@@ -857,7 +857,15 @@
     actualizarBarraInferior();
   }
 
-  // ── OBTENER SIGUIENTE NÚMERO ──
+  // ── NUMERACIÓN DE FACTURAS ──
+  // Hasta el 31/12/2026: A-0129, A-0130… (formato antiguo, una sola cuenta seguida)
+  // Desde el 1/1/2027: A-AAAA-0001. El año va dentro del número, así nunca se repite
+  // y la cuenta vuelve a empezar sola cada enero, sin borrar el Histórico.
+  // El año sale de la fecha de la factura (la de la sesión), no del día en que se genera:
+  // las facturas de diciembre hechas en enero siguen la cuenta del año anterior.
+  const PRIMER_ANIO_NUMERACION_NUEVA = 2027;
+
+  // Lee el Histórico una vez y devuelve un contador que da el siguiente número según la fecha.
   async function obtenerSiguienteNumero() {
     await renovarTokenSiNecesario();
     const range = encodeURIComponent(`'${HISTORICO_NAME}'!B:B`);
@@ -869,14 +877,33 @@
     }
     if (!resp.ok) throw new Error('Error al obtener numeración: ' + resp.status);
     const data = await resp.json();
-    const valores = (data.values || []).flat().filter(v => v && /^A-\d+$/.test(v.trim()));
-    if (valores.length === 0) return 129;
-    const numeros = valores.map(v => parseInt(v.trim().replace('A-', '')));
-    return Math.max(...numeros) + 1;
-  }
+    const valores = (data.values || []).flat().map(v => (v || '').toString().trim());
 
-  function formatNumero(n) {
-    return `A-${String(n).padStart(4, '0')}`;
+    let ultimoAntiguo = 128;          // el primer número de la Suite fue el A-0129
+    const ultimoPorAnio = {};          // { 2027: 15, 2028: 3, ... }
+    valores.forEach(v => {
+      let m = /^A-(\d{4})-(\d+)$/.exec(v);
+      if (m) {
+        const anio = parseInt(m[1], 10), n = parseInt(m[2], 10);
+        ultimoPorAnio[anio] = Math.max(ultimoPorAnio[anio] || 0, n);
+        return;
+      }
+      m = /^A-(\d+)$/.exec(v);
+      if (m) ultimoAntiguo = Math.max(ultimoAntiguo, parseInt(m[1], 10));
+    });
+
+    return function siguiente(fechaFactura) {
+      const p = (fechaFactura || '').trim().split('/');
+      let anio = parseInt(p[2], 10);
+      if (!(anio >= 2000 && anio < 2100)) anio = new Date().getFullYear();
+      if (anio >= PRIMER_ANIO_NUMERACION_NUEVA) {
+        const n = (ultimoPorAnio[anio] || 0) + 1;
+        ultimoPorAnio[anio] = n;
+        return `A-${anio}-${String(n).padStart(4, '0')}`;
+      }
+      ultimoAntiguo += 1;
+      return `A-${String(ultimoAntiguo).padStart(4, '0')}`;
+    };
   }
 
   // ── GENERACIÓN ──
@@ -921,7 +948,7 @@
       }
       if (!logoDataUrl) console.warn('Logo no encontrado');
 
-      let numero = await obtenerSiguienteNumero();
+      const siguienteNumero = await obtenerSiguienteNumero();
       const zip = new JSZip();
       const registrosHistorico = [];
       const celdas = []; // [{sheetRow, nf}]
@@ -929,13 +956,12 @@
 
       for (let i = 0; i < seleccionados.length; i++) {
         const grupo = seleccionados[i];
-        const nf = formatNumero(numero++);
-
         // Fecha de factura = fecha de la sesión más reciente del grupo
         const fechaFactura = grupo.sesiones.reduce((max, { fila }) => {
           const ts = parseFecha((fila[3]||'').trim());
           return ts > parseFecha(max) ? (fila[3]||'').trim() : max;
         }, grupo.sesiones[0].fila[3] || '');
+        const nf = siguienteNumero(fechaFactura);
 
         document.getElementById('progreso-sub').textContent = `Generando ${nf} — ${grupo.nombre}`;
         document.getElementById('progreso-bar').style.width = `${Math.round((i/total)*100)}%`;
@@ -1060,13 +1086,13 @@
     doc.setFontSize(8);
     doc.setTextColor(...GRAY_LT);
     doc.text('DOCUMENTO', 102, clientY + 8);
-    doc.text('Nº', 152, clientY + 8);
+    doc.text('Nº', 147, clientY + 8);
     doc.text('FECHA', 175, clientY + 8);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.setTextColor(...GRAY);
     doc.text('Factura', 102, clientY + 15);
-    doc.text(numeroFactura, 152, clientY + 15);
+    doc.text(numeroFactura, 147, clientY + 15);
     doc.text(fechaFactura, 173, clientY + 15);
 
     // ── SEPARADOR ──

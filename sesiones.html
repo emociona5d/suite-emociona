@@ -1898,9 +1898,10 @@
         aplicarFiltros();   // refrescar la tabla con el importe nuevo
       }
       const logo = await cargarLogo();
-      const nf = await obtenerSiguienteNumeroTicket();
-      const nfStr = formatNumero(nf);
-      localStorage.setItem('emociona_ultimo_ticket', String(nf)); // guardar para siguiente ticket
+      const anioT = anioTicket(fila[3]);
+      const nf = await obtenerSiguienteNumeroTicket(anioT);
+      const nfStr = formatNumero(nf, anioT);
+      localStorage.setItem(claveContadorTicket(anioT), String(nf)); // guardar para siguiente ticket
       const doc = construirTicket({ fila, nombre, dni }, nfStr, logo);
       const fecha    = (fila[3]||'').trim();
       const bono     = bonoDeFila(fila);
@@ -1926,8 +1927,26 @@
     }
   }
 
-  async function obtenerSiguienteNumeroTicket() {
-    const MINIMO = 168; // el siguiente ticket será como mínimo el A-0169
+  // ── NUMERACIÓN DE TICKETS ──
+  // Hasta el 31/12/2026: A-0169, A-0170… (formato antiguo, compartía letra con las facturas)
+  // Desde el 1/1/2027: T-AAAA-0001. La "T" los distingue de las facturas (A-) y la cuenta
+  // vuelve a empezar cada año. El año sale de la fecha del ticket (columna D), no del día de hoy.
+  const PRIMER_ANIO_NUMERACION_T = 2027;
+
+  function anioTicket(fechaStr) {
+    const p = (fechaStr || '').trim().split('/');
+    const a = parseInt(p[2], 10);
+    return (a >= 2000 && a < 2100) ? a : new Date().getFullYear();
+  }
+
+  function claveContadorTicket(anio) {
+    return anio >= PRIMER_ANIO_NUMERACION_T ? `emociona_ultimo_ticket_${anio}` : 'emociona_ultimo_ticket';
+  }
+
+  async function obtenerSiguienteNumeroTicket(anio) {
+    const nueva  = anio >= PRIMER_ANIO_NUMERACION_T;
+    const MINIMO = nueva ? 0 : 168; // formato antiguo: como mínimo el A-0169
+    const patron = nueva ? new RegExp(`^T-${anio}-(\\d+)$`) : /^A-(\d+)$/;
 
     // 1. La hoja "Ticket" de FACTURACIÓN manda: se busca el número más alto en TODAS las columnas
     //    (las líneas no siempre caen en la columna B), así todos los ordenadores siguen la misma cuenta.
@@ -1939,7 +1958,7 @@
       if (resp.ok) {
         const data = await resp.json();
         const nums = (data.values || []).flat()
-          .map(v => /^A-(\d+)$/.exec((v || '').toString().trim()))
+          .map(v => patron.exec((v || '').toString().trim()))
           .filter(Boolean)
           .map(m => parseInt(m[1], 10));
         return Math.max(MINIMO, ...nums) + 1;
@@ -1947,12 +1966,13 @@
     } catch(e) { /* sin conexión con la hoja: se usa el contador de este ordenador */ }
 
     // 2. Respaldo: contador guardado en este ordenador (solo si no se ha podido leer la hoja)
-    const stored = parseInt(localStorage.getItem('emociona_ultimo_ticket') || '0');
+    const stored = parseInt(localStorage.getItem(claveContadorTicket(anio)) || '0');
     return Math.max(MINIMO, stored) + 1;
   }
 
-  function formatNumero(n) {
-    return `A-${String(n).padStart(4, '0')}`;
+  function formatNumero(n, anio) {
+    const num = String(n).padStart(4, '0');
+    return anio >= PRIMER_ANIO_NUMERACION_T ? `T-${anio}-${num}` : `A-${num}`;
   }
 
   // Texto del concepto del ticket: sesión suelta, compra de pack o sesión incluida en un pack
