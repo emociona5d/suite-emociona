@@ -513,6 +513,12 @@
 </div>
 
 <script>
+
+  // Protege contra comillas o código en los textos de la hoja (nombres, notas, direcciones…):
+  // sin esto, unas comillas en "Observaciones" cortaban el texto del recuadro y se podía perder al guardar.
+  function esc(t) {
+    return String(t == null ? '' : t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
   // ── CONFIG ──
   const SHEET_ID   = '1Zb5yWR1oQF03jU8JNDDr4ynChC66WEObkDwnvYLOkpM';
   const SHEET_NAME = 'Respuestas de formulario 2026';
@@ -870,13 +876,13 @@
 
       card.innerHTML = `
         <div class="cita-top">
-          <div class="cita-nombre nombre-link" onclick="window.location.href='clientas.html?buscar=${encodeURIComponent(telefono || nombre)}'" title="Ver ficha de clienta">${nombre}</div>
+          <div class="cita-nombre nombre-link" onclick="window.location.href='clientas.html?buscar=${esc(encodeURIComponent(telefono || nombre).replace(/'/g, '%27'))}'" title="Ver ficha de clienta">${esc(nombre)}</div>
           <div class="cita-badges">
             ${esRepe ? '<span class="badge-repe">Repetición</span>' : ''}
-            ${servicio ? `<span class="servicio-badge" style="background:${svcColor.bg};color:${svcColor.color}">${servicio}</span>` : ''}
+            ${servicio ? `<span class="servicio-badge" style="background:${svcColor.bg};color:${svcColor.color}">${esc(servicio)}</span>` : ''}
           </div>
         </div>
-        ${telefono ? `<div class="cita-tel">📞 <a href="tel:${telefono}">${telefono}</a></div>` : ''}
+        ${telefono ? `<div class="cita-tel">📞 <a href="tel:${esc(telefono)}">${esc(telefono)}</a></div>` : ''}
 
         <div class="estado-row">
           ${estadoBtn('G', sheetRow, ecoOK, '📷', 'Eco OK')}
@@ -896,18 +902,18 @@
           </div>
           <div class="campo-grupo">
             <div class="campo-label">Importe (€)</div>
-            <input class="campo-input" type="text" placeholder="0,00" value="${importe}" data-col="L" data-row="${sheetRow}" onblur="guardarCampo(this)" oninput="debounceGuardar(this)">
+            <input class="campo-input" type="text" placeholder="0,00" value="${esc(importe)}" data-col="L" data-row="${sheetRow}" onblur="guardarCampo(this)" oninput="debounceGuardar(this)">
           </div>
           <div class="campo-grupo">
             <div class="campo-label">Bebé / Sexo${bebeTag}</div>
-            <input class="campo-input ${bebeInputClass}" type="text" placeholder="Nombre / niño / niña / no decir" value="${bebe}" data-col="N" data-row="${sheetRow}" onblur="guardarCampo(this)" oninput="debounceGuardar(this)">
+            <input class="campo-input ${bebeInputClass}" type="text" placeholder="Nombre / niño / niña / no decir" value="${esc(bebe)}" data-col="N" data-row="${sheetRow}" onblur="guardarCampo(this)" oninput="debounceGuardar(this)">
           </div>
           <div class="campo-grupo ancho-completo">
             <div class="campo-label obs-label-wrap">
               Observaciones
               <span class="obs-alerta ${obs ? 'visible' : ''}"></span>
             </div>
-            <input class="campo-input campo-input-obs" type="text" placeholder="Notas libres..." value="${obs}" data-col="X" data-row="${sheetRow}"
+            <input class="campo-input campo-input-obs" type="text" placeholder="Notas libres..." value="${esc(obs)}" data-col="X" data-row="${sheetRow}"
               onblur="guardarCampo(this)"
               oninput="this.closest('.campo-grupo').querySelector('.obs-alerta').classList.toggle('visible', this.value.trim().length > 0); debounceGuardar(this)">
           </div>
