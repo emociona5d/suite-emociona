@@ -144,6 +144,7 @@
   <div class="footer-text">Solo para uso interno del equipo</div>
 </div>
 
+<script src="sesion.js?v=20261208"></script>
 <script>
   const ROLES = {
     'emocionaecografia5d@gmail.com': 'owner',
@@ -192,10 +193,15 @@
     });
   });
 
+  // Comprobar ya si el flujo de sesión de n8n está activo (así el botón responde al instante)
+  let _modoN8n = false;
+  SuiteSesion.comprobarN8n().then(ok => { _modoN8n = ok; });
+
   function iniciarAcceso() {
     document.getElementById('login-btn').disabled = true;
     document.getElementById('loading-msg').style.display = 'block';
     document.getElementById('login-error').style.display = 'none';
+    if (_modoN8n) { entrarModoN8n(); return; }
     // Si ya concedió todos los permisos → login directo sin pantalla
     // Si no → pedir consentimiento (incluye el nuevo permiso de calendario)
     const allOk = localStorage.getItem(SCOPE_KEY) === '1';
@@ -252,6 +258,34 @@
 
     } catch (e) {
       mostrarError('Error al verificar tu cuenta. Inténtalo de nuevo.');
+      resetBtn();
+    }
+  }
+
+  // Acceso con clave de dispositivo: n8n renueva la llave en silencio durante 7 días
+  async function entrarModoN8n() {
+    try {
+      const d = await SuiteSesion.entrarConGoogle();
+      const email = (d.email || '').toLowerCase();
+      const role = ROLES[email];
+      if (!role) {
+        mostrarError('Este correo no tiene acceso a la aplicación. Contacta con Dani.');
+        resetBtn();
+        return;
+      }
+      SuiteSesion.guardar({
+        email,
+        name: d.name || email,
+        picture: d.picture || '',
+        role,
+        access_token: d.access_token,
+        token_expiry: Date.now() + (Number(d.expires_in) || 3600) * 1000,
+        deviceKey: d.deviceKey,
+        session_expiry: Date.now() + 30 * 24 * 60 * 60 * 1000
+      });
+      window.location.href = 'dashboard.html';
+    } catch (e) {
+      mostrarError(e.message || 'No se pudo conectar con Google. Inténtalo de nuevo.');
       resetBtn();
     }
   }

@@ -230,6 +230,7 @@
 
   </style>
   <script src="https://accounts.google.com/gsi/client" async></script>
+  <script src="sesion.js?v=20261208"></script>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="silueta.jpg">
   <meta name="theme-color" content="#A7228C">
@@ -1263,59 +1264,7 @@
   }
 
   // ── RENOVACIÓN TOKEN ──
-  let _tokenClient = null;
-
-  function esperarGoogle(timeout = 8000) {
-    return new Promise((resolve, reject) => {
-      if (typeof google !== 'undefined' && google.accounts && google.accounts.oauth2) { resolve(); return; }
-      const start = Date.now();
-      const interval = setInterval(() => {
-        if (typeof google !== 'undefined' && google.accounts && google.accounts.oauth2) { clearInterval(interval); resolve(); }
-        else if (Date.now() - start > timeout) { clearInterval(interval); reject(new Error('Google Identity Services no disponible')); }
-      }, 100);
-    });
-  }
-
-  function getTokenClient() {
-    if (_tokenClient) return _tokenClient;
-    _tokenClient = google.accounts.oauth2.initTokenClient({
-      client_id: CLIENT_ID,
-      scope: SCOPES,
-      prompt: '',
-      callback: (resp) => {
-        if (resp.access_token) {
-          sesion.access_token = resp.access_token;
-          sesion.token_expiry = Date.now() + (resp.expires_in || 3600) * 1000;
-          sesion.session_expiry = Date.now() + 30 * 24 * 60 * 60 * 1000;
-          localStorage.setItem('emociona_session', JSON.stringify(sesion));
-        }
-      }
-    });
-    return _tokenClient;
-  }
-
-  async function renovarToken() {
-    await esperarGoogle();
-    return new Promise((resolve, reject) => {
-      try {
-        const tc = getTokenClient();
-        const originalCb = tc.callback;
-        tc.callback = (resp) => {
-          if (originalCb) originalCb(resp);
-          if (resp.access_token) resolve();
-          else reject(new Error('No se pudo renovar el token'));
-          tc.callback = originalCb;
-        };
-        tc.requestAccessToken({ prompt: '' });
-      } catch(e) { reject(e); }
-    });
-  }
-
-  async function renovarTokenSiNecesario() {
-    if (!sesion.token_expiry || Date.now() > sesion.token_expiry - 300000) {
-      await renovarToken();
-    }
-  }
+  // Renovación de la llave de Google: la hace sesion.js (común a toda la Suite)
 
   // ── ESCRIBIR HISTÓRICO ──
   async function escribirHistorico(registros) {
