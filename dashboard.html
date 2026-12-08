@@ -1150,8 +1150,8 @@
     const pendientes = citas.filter(c => !c.esRepe);
     if (!pendientes.length) return;
 
-    // Hace falta mirar la agenda si a alguna le falta la sesión o el importe
-    if (pendientes.some(c => !(c.fila[10] || '').trim() || !(c.fila[11] || '').toString().trim())) {
+    // Se mira siempre la agenda del día (una sola consulta): sesión que falte y citas "pagado/pagada"
+    {
       const desde = new Date(fechaActiva.getFullYear(), fechaActiva.getMonth(), fechaActiva.getDate());
       const hasta = new Date(desde.getTime() + 86400000);
       const eventos = await fetchCalEvents(sesion.access_token, desde, hasta);
@@ -1176,7 +1176,13 @@
         // "Pagado/pagada" en la agenda: 0 € y sin método de pago, como siempre
         if (info.pagada) {
           _filasPagadas.add(c.sheetRow);
-          if (!(c.fila[11] || '').toString().trim()) {
+          // Se pone 0 € si el importe está vacío, o si tiene el precio automático sin cobrar
+          // (sin método de pago). Un importe escrito a mano (p. ej. 10 € de sábado) se respeta.
+          const importe   = (c.fila[11] || '').toString().trim();
+          const sinMetodo = !(c.fila[12] || '').toString().trim();
+          const auto      = precioSuelto(c.fila[10], c.fila[26]);
+          const esAuto    = sinMetodo && auto !== null && Packs.parseImporte(importe) === auto;
+          if (!importe || esAuto) {
             await actualizarCelda('L', c.sheetRow, '0');
             guardarEnMemoria('L', c.sheetRow, '0');
           }
