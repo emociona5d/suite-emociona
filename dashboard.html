@@ -526,6 +526,40 @@
   const SCOPES     = 'openid email profile https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/drive.file';
 
   const SERVICIOS = ['Ecoconfirmación','Ecosexo','Ecosexo Emociona','Ecobasic','Ecobasic Plus','Ecoemociona'];
+
+  // Precio de cada sesión suelta (tarifa vigente)
+  const PRECIO_SERVICIO = {
+    'Ecoconfirmación': 35, 'Ecosexo': 42, 'Ecosexo Emociona': 57,
+    'Ecobasic': 67, 'Ecobasic Plus': 79, 'Ecoemociona': 95
+  };
+  // Precio de una sesión suelta con sus suplementos (sábado +10 €, embarazo múltiple +15 €)
+  function precioSuelto(servicio, supl) {
+    const base = PRECIO_SERVICIO[(servicio || '').trim()];
+    if (base === undefined) return null;
+    return base + (Packs.tieneSabado(supl) ? Packs.SUPLEMENTO_SABADO : 0)
+                + (Packs.tieneGemelos(supl) ? Packs.SUPLEMENTO_GEMELAR : 0);
+  }
+
+  // Reconocer el servicio escrito en la descripción de la cita de Google Calendar
+  const SERVICIO_TEXTO_AGENDA = [
+    ['ecosexo emociona', 'Ecosexo Emociona'], ['exosexo emociona', 'Ecosexo Emociona'],
+    ['ecobasic plus', 'Ecobasic Plus'], ['ecoconfirmacion', 'Ecoconfirmación'],
+    ['ecoemociona', 'Ecoemociona'], ['ecobasic', 'Ecobasic'], ['ecosexo', 'Ecosexo'], ['exosexo', 'Ecosexo'],
+  ];
+  function leerCitaAgenda(desc) {
+    const plano = (desc || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div)>/gi, '\n').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ');
+    const lineas = plano.split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    let telefono = '', servicio = '';
+    lineas.forEach(l => {
+      if (!telefono && /^[+\d][\d\s\-\.]{8,}$/.test(l)) { telefono = l.replace(/\D/g, '').slice(-9); return; }
+      if (!servicio) {
+        const n = l.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/^servicio:\s*/, '');
+        const hit = SERVICIO_TEXTO_AGENDA.find(([k]) => n.startsWith(k));
+        if (hit) servicio = hit[1];
+      }
+    });
+    return { telefono, servicio };
+  }
   const MEDIOS_PAGO = ['Efectivo','Tarjeta','Bizum','Web'];
 
   // ── PACKS (ver packs.js) ──
@@ -813,6 +847,9 @@
       // Ordenar por fila de hoja
       citas.sort((a, b) => a.sheetRow - b.sheetRow);
 
+      // Sesión y precio automáticos a partir de la agenda (si falla, se sigue como siempre)
+      try { await autocompletarDesdeAgenda(citas); } catch (e) { console.warn('Autocompletar desde agenda:', e); }
+
       if (generacion !== _cargaGeneracion) return; // llegó una carga más reciente: descartar esta
       _citasActuales = citas;
       renderCitas(citas);
@@ -1035,6 +1072,80 @@
   function guardarEnMemoria(col, row, valor) {
     const fila = filaDeRow(row);
     if (fila) fila[colAIndice(col)] = valor;
+  }
+
+  // Pone el precio de sesión suelta en la columna L según sesión + suplemento.
+  // No toca packs ni citas de la tarifa antigua. Devuelve el valor puesto o null.
+  async function aplicarPrecioAuto(row, soloSiVacio) {
+    const f = filaDeRow(row);
+    if (!f) return null;
+    if ((f[Packs.COL.PACK] || '').toString().trim()) return null;
+    if (!Packs.esTarifaNueva(f[3])) return null;
+    const precio = precioSuelto(f[10], f[26]);
+    if (precio === null) return null;
+    const actual = (f[11] || '').toString().trim();
+    if (soloSiVacio && actual) return null;
+
+    // Si ya se le aplicó el Bono Consume Mérida (AI) o el Black Week (AJ) desde el ticket,
+    // el Importe (L) debe quedar en "precio − bono − 10 %", igual que hace Sesiones.
+    let bono = 0, bwAntes = 0;
+    if (!soloSiVacio) {
+      try {
+        await renovarTokenSiNecesario();
+        const rng = encodeURIComponent(`'${SHEET_NAME}'!AI${row}:AJ${row}`);
+        const r = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/${rng}`,
+          { headers: { Authorization: 'Bearer ' + sesion.access_token } });
+        if (r.ok) {
+          const v = ((await r.json()).values || [[]])[0] || [];
+          bono    = Packs.parseImporte(v[0]) || 0;
+          bwAntes = Packs.parseImporte(v[1]) || 0;
+        }
+      } catch (e) {}
+    }
+    const cent = n => Math.round(n * 100) / 100;
+    const fmt  = n => { n = cent(n); return (Number.isInteger(n) ? String(n) : n.toFixed(2)).replace('.', ','); };
+    const bw   = bwAntes > 0 ? cent((precio - bono) * 0.10) : 0;
+    const valor = fmt(precio - bono - bw);
+
+    if (bono > 0 && precio < 40) {
+      alert(`Ojo: esta sesión tenía el Bono Consume Mérida aplicado, pero el bono solo vale en compras desde 40 € (nuevo precio: ${precio} €). Revisa el ticket y desmarca el bono si hace falta.`);
+    }
+    if (bw !== bwAntes) await actualizarCelda('AJ', row, bw ? fmt(bw) : '');
+    if (actual === valor) return null;
+    await actualizarCelda('L', row, valor);
+    guardarEnMemoria('L', row, valor);
+    return valor;
+  }
+
+  // Al cargar el día: rellena la sesión (K) desde la cita de Google Calendar si está vacía,
+  // y el precio (L) si está vacío. Si la agenda no indica sesión, se deja en blanco.
+  async function autocompletarDesdeAgenda(citas) {
+    const pendientes = citas.filter(c => !c.esRepe);
+    if (!pendientes.length) return;
+
+    if (pendientes.some(c => !(c.fila[10] || '').trim())) {
+      const desde = new Date(fechaActiva.getFullYear(), fechaActiva.getMonth(), fechaActiva.getDate());
+      const hasta = new Date(desde.getTime() + 86400000);
+      const eventos = await fetchCalEvents(sesion.access_token, desde, hasta);
+      const porTel = {};
+      eventos.forEach(ev => {
+        if (ev.status === 'cancelled') return;
+        const { telefono, servicio } = leerCitaAgenda(ev.description);
+        if (telefono && servicio && !porTel[telefono]) porTel[telefono] = servicio;
+      });
+      for (const c of pendientes) {
+        if ((c.fila[10] || '').trim()) continue;
+        const tel = (c.fila[16] || '').replace(/\D/g, '').slice(-9);
+        const servicio = tel && porTel[tel];
+        if (!servicio) continue;
+        await actualizarCelda('K', c.sheetRow, servicio);
+        guardarEnMemoria('K', c.sheetRow, servicio);
+      }
+    }
+
+    for (const c of pendientes) {
+      await aplicarPrecioAuto(c.sheetRow, true);
+    }
   }
 
   function rehacerVista() {
@@ -1360,8 +1471,23 @@
       setTimeout(() => el.classList.remove('guardado'), 1500);
       guardarEnMemoria(el.dataset.col, el.dataset.row, valor);
       if (el.dataset.col === 'L' || el.dataset.col === 'M') actualizarBotonTicket(el.dataset.row);
-      // El suplemento cambia el precio que sugiere la caja del pack
-      if (el.dataset.col === 'AA') rehacerVista();
+      // El suplemento cambia el precio de la sesión suelta y el que sugiere la caja del pack
+      if (el.dataset.col === 'AA') {
+        try { await aplicarPrecioAuto(el.dataset.row, false); } catch (e) {}
+        rehacerVista();
+        return;
+      }
+      // Al cambiar la sesión, recalcular el precio de sesión suelta
+      if (el.dataset.col === 'K') {
+        try {
+          const nuevo = await aplicarPrecioAuto(el.dataset.row, false);
+          if (nuevo !== null) {
+            const inp = el.closest('.cita-card')?.querySelector('input[data-col="L"]');
+            if (inp) { inp.value = nuevo; inp.dataset.valorGuardado = nuevo; }
+            actualizarBotonTicket(el.dataset.row);
+          }
+        } catch (e) {}
+      }
 
       // Si es la Sesión (col K), actualizar el badge y el color del borde
       if (el.dataset.col === 'K') {
