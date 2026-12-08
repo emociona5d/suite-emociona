@@ -1071,8 +1071,7 @@
           ? { eventId: citaMover.ev.id, token: citaMover.token }
           : datosEdicion(datos));
 
-      const resp = await fetch(EP_CITA, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-      const data = await resp.json().catch(() => ({}));
+      const data = await postConLlave(EP_CITA, payload);
       if (data.ok) {
         cerrarModalCita();
         const p = fecha.split('-');
@@ -1082,7 +1081,7 @@
         return;
       }
       errorEl.textContent = data.error === 'no_autorizado'
-        ? 'Tu cuenta no tiene permiso para esto. Cierra sesión y vuelve a entrar.'
+        ? MSG_SIN_PERMISO
         : 'No se pudo guardar. Inténtalo de nuevo.';
     } catch (e) {
       errorEl.textContent = 'Error de conexión. Inténtalo de nuevo.';
@@ -1108,23 +1107,37 @@
     return r;
   }
 
+  // ── PETICIONES A n8n CON LA LLAVE DE GOOGLE ──
+  // n8n comprueba la llave (accessToken). Si contesta "no_autorizado" (llave caducada o rechazada),
+  // se pide una llave nueva y se reintenta una vez sola, sin molestar.
+  const MSG_SIN_PERMISO = 'No se ha podido comprobar tu cuenta con Google. Recarga la página (Ctrl + F5) y, si sigue, cierra sesión y vuelve a entrar.';
+  async function postConLlave(url, cuerpo) {
+    const enviar = async () => {
+      await renovarTokenSiNecesario();
+      const resp = await fetch(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.assign({}, cuerpo, { accessToken: sesion.access_token }))
+      });
+      return await resp.json().catch(() => ({}));
+    };
+    let data = await enviar();
+    if (data && data.error === 'no_autorizado') {
+      await renovarToken();   // llave nueva (si hace falta, sale la franja "Reconectar con Google")
+      data = await enviar();
+    }
+    return data || {};
+  }
+
   // ── CANCELAR CITA / QUITAR BLOQUEO ──
   async function cancelarCita(eventId, token, pregunta) {
     if (!confirm(pregunta || '¿Seguro que quieres cancelar esto?')) return;
     try {
-      await renovarTokenSiNecesario();
-      const resp = await fetch(EP_CANCELAR, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        // accessToken: n8n comprueba con Google que es una cuenta del equipo
-        body: JSON.stringify({ eventId, token, canceladoPor: sesion.email, accessToken: sesion.access_token })
-      });
-      const data = await resp.json();
+      const data = await postConLlave(EP_CANCELAR, { eventId, token, canceladoPor: sesion.email });
       if (data.ok) {
         cerrarModalEvento();
         cargarAgenda();
       } else {
-        alert('No se pudo cancelar. Inténtalo de nuevo.');
+        alert(data.error === 'no_autorizado' ? MSG_SIN_PERMISO : 'No se pudo cancelar. Inténtalo de nuevo.');
       }
     } catch (e) { alert('Error de conexión. Inténtalo de nuevo.'); }
   }
@@ -1175,22 +1188,15 @@
     btn.textContent = 'Guardando...';
 
     try {
-      await renovarTokenSiNecesario();
-      const resp = await fetch(EP_EXCEPCION, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          accessToken: sesion.access_token, // n8n comprueba con Google que es una cuenta del equipo
-          tipo: tipoExcepcionActual, centro: CENTRO_ACTUAL,
-          fecha, horaInicio, horaFin, motivo, creadoPor: sesion.email
-        })
+      const data = await postConLlave(EP_EXCEPCION, {
+        tipo: tipoExcepcionActual, centro: CENTRO_ACTUAL,
+        fecha, horaInicio, horaFin, motivo, creadoPor: sesion.email
       });
-      const data = await resp.json();
       if (data.ok) {
         cerrarModalExcepcion();
         cargarAgenda();
       } else {
-        errorEl.textContent = 'No se pudo guardar. Inténtalo de nuevo.';
+        errorEl.textContent = data.error === 'no_autorizado' ? MSG_SIN_PERMISO : 'No se pudo guardar. Inténtalo de nuevo.';
         btn.disabled = false;
         btn.textContent = 'Guardar';
       }
