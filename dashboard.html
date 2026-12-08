@@ -566,6 +566,7 @@
   let _entradasTodas = [];   // todas las filas de la hoja [{fila, sheetRow}]
   let _indicePacks   = { porId: {}, lista: [] };
   let _citasActuales = [];   // citas del día que se están mostrando
+  const _filasPagadas = new Set(); // filas cuya cita de la agenda dice "pagado/pagada"
   let _packsBloqueado = false; // true si las columnas AD:AG están ocupadas por otra cosa
 
   const COLORES = {
@@ -844,6 +845,28 @@
         c.esRepe = (c.fila[5] || '').trim() === fechaStr && (c.fila[3] || '').trim() !== fechaStr;
       });
 
+      // Repes duplicadas: n8n escribe la Fecha Repe (F) en TODAS las filas de la mami.
+      // Por cada mami se deja solo una ficha: la de hoy si existe; si no, la repe de su sesión más reciente.
+      {
+        const claveMami = f => {
+          const tel = (f[16] || '').replace(/\D/g, '').slice(-9);
+          return tel || ((f[0] || '') + ' ' + (f[1] || '')).toLowerCase().replace(/\s+/g, ' ').trim();
+        };
+        const conCitaHoy = new Set(citas.filter(c => !c.esRepe).map(c => claveMami(c.fila)));
+        const mejorRepe = {};
+        citas.filter(c => c.esRepe).forEach(c => {
+          const k = claveMami(c.fila);
+          const prev = mejorRepe[k];
+          if (!prev || Packs.parseFecha(c.fila[3]) > Packs.parseFecha(prev.fila[3])) mejorRepe[k] = c;
+        });
+        for (let i = citas.length - 1; i >= 0; i--) {
+          const c = citas[i];
+          if (!c.esRepe) continue;
+          const k = claveMami(c.fila);
+          if (conCitaHoy.has(k) || mejorRepe[k] !== c) citas.splice(i, 1);
+        }
+      }
+
       // Ordenar por fila de hoja
       citas.sort((a, b) => a.sheetRow - b.sheetRow);
 
@@ -1085,6 +1108,9 @@
     if (precio === null) return null;
     const actual = (f[11] || '').toString().trim();
     if (soloSiVacio && actual) return null;
+    // Sesión ya pagada (regalo, pack…): 0 € y sin método de pago. No se toca.
+    if (_filasPagadas.has(Number(row))) return null;
+    if (actual && Packs.parseImporte(actual) === 0 && !(f[12] || '').toString().trim()) return null;
 
     // Si ya se le aplicó el Bono Consume Mérida (AI) o el Black Week (AJ) desde el ticket,
     // el Importe (L) debe quedar en "precio − bono − 10 %", igual que hace Sesiones.
@@ -1123,23 +1149,37 @@
     const pendientes = citas.filter(c => !c.esRepe);
     if (!pendientes.length) return;
 
-    if (pendientes.some(c => !(c.fila[10] || '').trim())) {
+    // Hace falta mirar la agenda si a alguna le falta la sesión o el importe
+    if (pendientes.some(c => !(c.fila[10] || '').trim() || !(c.fila[11] || '').toString().trim())) {
       const desde = new Date(fechaActiva.getFullYear(), fechaActiva.getMonth(), fechaActiva.getDate());
       const hasta = new Date(desde.getTime() + 86400000);
       const eventos = await fetchCalEvents(sesion.access_token, desde, hasta);
-      const porTel = {};
+      const porTel = {};   // teléfono -> { servicio, pagada }
       eventos.forEach(ev => {
         if (ev.status === 'cancelled') return;
         const { telefono, servicio } = leerCitaAgenda(ev.description);
-        if (telefono && servicio && !porTel[telefono]) porTel[telefono] = servicio;
+        if (!telefono) return;
+        const texto = (ev.description || '').replace(/<[^>]+>/g, ' ');
+        const pagada = /\bpagad[oa]s?\b/i.test(texto);
+        const prev = porTel[telefono] || { servicio: '', pagada: false };
+        porTel[telefono] = { servicio: prev.servicio || servicio, pagada: prev.pagada || pagada };
       });
       for (const c of pendientes) {
-        if ((c.fila[10] || '').trim()) continue;
         const tel = (c.fila[16] || '').replace(/\D/g, '').slice(-9);
-        const servicio = tel && porTel[tel];
-        if (!servicio) continue;
-        await actualizarCelda('K', c.sheetRow, servicio);
-        guardarEnMemoria('K', c.sheetRow, servicio);
+        const info = tel && porTel[tel];
+        if (!info) continue;
+        if (!(c.fila[10] || '').trim() && info.servicio) {
+          await actualizarCelda('K', c.sheetRow, info.servicio);
+          guardarEnMemoria('K', c.sheetRow, info.servicio);
+        }
+        // "Pagado/pagada" en la agenda: 0 € y sin método de pago, como siempre
+        if (info.pagada) {
+          _filasPagadas.add(c.sheetRow);
+          if (!(c.fila[11] || '').toString().trim()) {
+            await actualizarCelda('L', c.sheetRow, '0');
+            guardarEnMemoria('L', c.sheetRow, '0');
+          }
+        }
       }
     }
 
