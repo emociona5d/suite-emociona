@@ -1112,10 +1112,12 @@
   async function cancelarCita(eventId, token, pregunta) {
     if (!confirm(pregunta || '¿Seguro que quieres cancelar esto?')) return;
     try {
+      await renovarTokenSiNecesario();
       const resp = await fetch(EP_CANCELAR, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ eventId, token, canceladoPor: sesion.email })
+        // accessToken: n8n comprueba con Google que es una cuenta del equipo
+        body: JSON.stringify({ eventId, token, canceladoPor: sesion.email, accessToken: sesion.access_token })
       });
       const data = await resp.json();
       if (data.ok) {
@@ -1173,10 +1175,12 @@
     btn.textContent = 'Guardando...';
 
     try {
+      await renovarTokenSiNecesario();
       const resp = await fetch(EP_EXCEPCION, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          accessToken: sesion.access_token, // n8n comprueba con Google que es una cuenta del equipo
           tipo: tipoExcepcionActual, centro: CENTRO_ACTUAL,
           fecha, horaInicio, horaFin, motivo, creadoPor: sesion.email
         })
